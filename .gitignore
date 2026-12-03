@@ -1,0 +1,9 @@
+core/build/
+core/replay
+data/
+web/node_modules/
+web/.next/
+web/tsconfig.tsbuildinfo
+api/.venv/
+__pycache__/
+.DS_Store

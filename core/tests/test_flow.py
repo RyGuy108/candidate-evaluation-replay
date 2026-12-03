@@ -1,0 +1,131 @@
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ENGINE = Path(sys.argv[1])
+SAMPLE = Path(__file__).resolve().parents[2] / "sample" / "events.json"
+sys.argv = sys.argv[:1]
+
+
+class ReplayFlow(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.db = Path(self.temp.name) / "events.sqlite"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def call(self, command, *args, input=None, ok=True):
+        result = subprocess.run(
+            [str(ENGINE), str(self.db), command, *map(str, args)],
+            input=json.dumps(input) if input is not None else None,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if ok:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        self.assertNotEqual(result.returncode, 0)
+        return result.stderr
+
+    def test_replay_and_restart(self):
+        self.call("import", SAMPLE)
+        history = self.call("history", "backend-engineer", "ada-rivera")
+        self.assertEqual([e["sequence"] for e in history], list(range(1, 9)))
+        before = self.call("state", "backend-engineer", "ada-rivera", 7)
+        after = self.call("state", "backend-engineer", "ada-rivera")
+        self.assertEqual(before["findings"]["database"]["effective"]["status"], "partial")
+        self.assertEqual(after["findings"]["database"]["effective"]["status"], "needs_review")
+        self.assertEqual(after["findings"]["database"]["ai"]["status"], "partial")
+        self.assertEqual(len(self.call("candidates", "backend-engineer")), 2)
+        self.call("import", SAMPLE)
+        self.assertEqual(len(self.call("history", "backend-engineer", "ada-rivera")), 8)
+        self.assertEqual(self.call("state", "backend-engineer", "ada-rivera"), after)
+
+    def test_same_candidate_in_two_jobs_has_independent_history(self):
+        self.call("import", SAMPLE)
+        other = {
+            "eventId": "second-job-submission",
+            "candidateId": "ada-rivera",
+            "jobId": "platform-engineer",
+            "type": "candidate_submitted",
+            "payload": {
+                "candidateName": "Ada Rivera · sample",
+                "roleTitle": "Platform Engineer · sample",
+                "criteria": [{"id": "systems", "label": "Systems design"}],
+            },
+        }
+        appended = self.call("append", input=other)
+        self.assertEqual(appended["sequence"], 1)
+        self.assertEqual(len(self.call("history", "platform-engineer", "ada-rivera")), 1)
+        self.assertEqual(len(self.call("history", "backend-engineer", "ada-rivera")), 8)
+        self.assertEqual(self.call("state", "platform-engineer", "ada-rivera")["roleTitle"],
+                         "Platform Engineer · sample")
+        self.assertEqual(len(self.call("candidates", "platform-engineer")), 1)
+
+    def test_stale_reviewer_change_never_appends(self):
+        self.call("import", SAMPLE)
+        event = {
+            "eventId": "review-with-sequence",
+            "candidateId": "ada-rivera",
+            "jobId": "backend-engineer",
+            "type": "reviewer_override",
+            "expectedSequence": 8,
+            "payload": {
+                "criterionId": "database",
+                "status": "needs_review",
+                "reason": "A second reviewer wants a closer look",
+                "evidenceRefs": [],
+                "reviewer": "Tester",
+            },
+        }
+        self.assertEqual(self.call("append", input=event)["sequence"], 9)
+        event["eventId"] = "stale-review"
+        self.assertIn("History changed", self.call("append", input=event, ok=False))
+        self.assertEqual(len(self.call("history", "backend-engineer", "ada-rivera")), 9)
+
+    def test_invalid_citation_never_appends(self):
+        self.call("import", SAMPLE)
+        event = {
+            "eventId": "invalid-override",
+            "candidateId": "morgan-lee",
+            "jobId": "backend-engineer",
+            "type": "reviewer_override",
+            "payload": {
+                "criterionId": "api",
+                "status": "strong",
+                "reason": "Unsupported claim",
+                "evidenceRefs": ["missing-evidence"],
+                "reviewer": "Tester",
+            },
+        }
+        self.assertIn("does not exist", self.call("append", input=event, ok=False))
+        self.assertEqual(len(self.call("history", "backend-engineer", "morgan-lee")), 7)
+
+    def test_database_refuses_update_and_delete(self):
+        self.call("import", SAMPLE)
+        with sqlite3.connect(self.db) as conn:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute("UPDATE evaluation_events SET event_type='x'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "append-only"):
+                conn.execute("DELETE FROM evaluation_events")
+
+    def test_legacy_database_is_rejected_without_modification(self):
+        with sqlite3.connect(self.db) as conn:
+            conn.execute("CREATE TABLE evaluation_events (candidate_id TEXT, sequence INTEGER, "
+                         "UNIQUE(candidate_id, sequence))")
+            conn.execute("INSERT INTO evaluation_events VALUES ('ada-rivera', 1)")
+        self.assertIn("Legacy event database", self.call("candidates", ok=False))
+        with sqlite3.connect(self.db) as conn:
+            self.assertEqual(conn.execute("SELECT * FROM evaluation_events").fetchall(),
+                             [("ada-rivera", 1)])
+
+
+if __name__ == "__main__":
+    unittest.main()
