@@ -90,6 +90,27 @@ class ReplayFlow(unittest.TestCase):
         self.assertIn("History changed", self.call("append", input=event, ok=False))
         self.assertEqual(len(self.call("history", "backend-engineer", "ada-rivera")), 9)
 
+    def test_criteria_versions_keep_job_definitions_stable(self):
+        self.call("import", SAMPLE)
+        event = {
+            "eventId": "versioned-submission",
+            "candidateId": "new-candidate",
+            "jobId": "backend-engineer",
+            "type": "candidate_submitted",
+            "payload": {
+                "candidateName": "New Candidate · sample",
+                "roleTitle": "Backend Engineer · sample",
+                "criteriaVersion": 1,
+                "criteria": [{"id": "api", "label": "Changed label"}],
+            },
+        }
+        self.assertIn("same definition", self.call("append", input=event, ok=False))
+        self.assertEqual(self.call("history", "backend-engineer", "new-candidate"), [])
+        event["payload"]["criteriaVersion"] = 2
+        self.assertEqual(self.call("append", input=event)["sequence"], 1)
+        self.assertEqual(self.call("state", "backend-engineer", "new-candidate")["criteriaVersion"], 2)
+        self.assertEqual(self.call("state", "backend-engineer", "ada-rivera")["criteriaVersion"], 1)
+
     def test_invalid_citation_never_appends(self):
         self.call("import", SAMPLE)
         event = {

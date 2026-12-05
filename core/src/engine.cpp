@@ -90,6 +90,11 @@ Json apply_event(Json state, const Json& event) {
   const auto& p = event.at("payload");
   if (type == "candidate_submitted") {
     require(state.is_null(), "Candidate already submitted");
+    require(!p.contains("criteriaVersion") ||
+                (p.at("criteriaVersion").is_number_unsigned() &&
+                 p.at("criteriaVersion").get<std::uint64_t>() > 0),
+            "criteriaVersion must be a positive integer");
+    const auto criteria_version = p.value("criteriaVersion", std::uint64_t{1});
     require(p.contains("criteria") && p.at("criteria").is_array() &&
                 !p.at("criteria").empty() && p.at("criteria").size() <= 30,
             "Criteria must contain 1 to 30 items");
@@ -104,7 +109,8 @@ Json apply_event(Json state, const Json& event) {
     state = {{"candidateId", candidate_id}, {"jobId", job_id},
              {"candidateName", field(p, "candidateName", 200)},
              {"roleTitle", field(p, "roleTitle", 200)},
-             {"criteria", criteria}, {"evidence", Json::object()},
+             {"criteriaVersion", criteria_version}, {"criteria", criteria},
+             {"evidence", Json::object()},
              {"findings", Json::object()}, {"completed", false}};
   } else {
     require(state.is_object(), "Candidate submission must be first");
@@ -276,7 +282,19 @@ Json Store::append(const Json& input) {
                   {"jobId", job_id}, {"sequence", sequence}, {"timestampMs", timestamp},
                   {"schemaVersion", 1}, {"type", type}, {"payload", input.at("payload")}};
     auto next = state(job_id, candidate_id);
-    (void)apply_event(std::move(next), event);
+    auto validated = apply_event(std::move(next), event);
+    if (type == "candidate_submitted") {
+      Statement versions(db_, "SELECT payload FROM evaluation_events "
+                              "WHERE job_id = ? AND event_type = 'candidate_submitted'");
+      versions.bind(1, job_id);
+      while (versions.step() == SQLITE_ROW) {
+        auto prior = Json::parse(column(versions.ptr, 0));
+        const auto prior_version = prior.value("criteriaVersion", std::uint64_t{1});
+        if (prior_version == validated.at("criteriaVersion"))
+          require(prior.at("criteria") == input.at("payload").at("criteria"),
+                  "A criteria version must have the same definition for every candidate in a job");
+      }
+    }
     Statement insert(db_, "INSERT INTO evaluation_events "
                           "(event_id, candidate_id, job_id, sequence, timestamp_ms,"
                           "schema_version, event_type, payload) VALUES (?, ?, ?, ?, ?, 1, ?, ?)");

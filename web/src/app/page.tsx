@@ -34,10 +34,19 @@ type Event = {
   type: string;
   payload: Record<string, unknown>;
 };
+type QualityReport = {
+  cohortSize: number;
+  criteriaVersions: Record<string, number>;
+  evidenceExtraction: { precision: number | null; recall: number | null };
+  criterionEvaluation: { precision: number | null; recall: number | null };
+  reviewerOverrides: { criteriaTouched: number; evaluatedCriteria: number };
+  reproducibility: { verified: boolean };
+};
 
 const API = process.env.NEXT_PUBLIC_REPLAY_API_URL || 'http://127.0.0.1:8000';
 const JOB = 'backend-engineer';
 const candidatePath = (id: string) => `/jobs/${JOB}/candidates/${encodeURIComponent(id)}`;
+const percent = (value: number | null) => value === null ? '—' : `${Math.round(value * 100)}%`;
 const STATUS: Record<Status, string> = {
   strong: 'Demonstrated',
   partial: 'Partially shown',
@@ -77,6 +86,8 @@ export default function Home() {
   const [reason, setReason] = useState('');
   const [refs, setRefs] = useState<string[]>([]);
   const [reviewer, setReviewer] = useState('Demo reviewer');
+  const [quality, setQuality] = useState<QualityReport | null>(null);
+  const [qualityError, setQualityError] = useState('');
   const selectionRef = useRef('');
   const loadGeneration = useRef(0);
   const timelineGeneration = useRef(0);
@@ -96,9 +107,20 @@ export default function Home() {
     setCandidates(rows);
   }, []);
 
+  const refreshQuality = useCallback(async () => {
+    try {
+      setQuality(await getJson<QualityReport>(`/jobs/${JOB}/quality`));
+      setQualityError('');
+    } catch {
+      setQuality(null);
+      setQualityError('Benchmark unavailable.');
+    }
+  }, []);
+
   useEffect(() => {
     refreshCandidates().catch((e: Error) => setError(e.message));
-  }, [refreshCandidates]);
+    refreshQuality();
+  }, [refreshCandidates, refreshQuality]);
 
   useEffect(() => {
     if (!candidateId && candidates[0]) selectCandidate(candidates[0].candidateId);
@@ -162,6 +184,7 @@ export default function Home() {
         selectionRef.current === candidateId ? loadCandidate(candidateId) : Promise.resolve(),
         refreshCandidates(),
       ]);
+      await refreshQuality();
     } catch (e) {
       if (selectionRef.current === candidateId) setError((e as Error).message);
     } finally {
@@ -186,6 +209,20 @@ export default function Home() {
         </div>
         <div className='role-label'>Backend Engineer <span>·</span> Synthetic role</div>
       </div>
+
+      <section className='quality-panel' aria-labelledby='quality-title'>
+        <div className='quality-copy'>
+          <h2 id='quality-title'>Synthetic benchmark</h2>
+          <p>{quality ? `${quality.cohortSize} labeled sample candidates · Criteria version ${Object.keys(quality.criteriaVersions).join(', ')}` : qualityError || 'Loading benchmark…'}</p>
+        </div>
+        {quality && <dl className='quality-stats'>
+          <div><dt>Evidence precision / recall</dt><dd>{percent(quality.evidenceExtraction.precision)} / {percent(quality.evidenceExtraction.recall)}</dd></div>
+          <div><dt>Criterion precision / recall</dt><dd>{percent(quality.criterionEvaluation.precision)} / {percent(quality.criterionEvaluation.recall)}</dd></div>
+          <div><dt>Reviewer changes</dt><dd>{quality.reviewerOverrides.criteriaTouched} / {quality.reviewerOverrides.evaluatedCriteria} criteria</dd></div>
+          <div><dt>Recorded replay</dt><dd>{quality.reproducibility.verified ? 'Verified' : 'Needs review'}</dd></div>
+        </dl>}
+        <p className='quality-note'>Authored fixtures only. Processing time, pipeline failure rate, and repeated model consistency are unavailable.</p>
+      </section>
 
       {error && <div className='error' role='alert'>{error} <span>Check that the local API is running.</span></div>}
 

@@ -1,0 +1,35 @@
+{
+  "jobId": "backend-engineer",
+  "cohort": [
+    {
+      "candidateId": "ada-rivera",
+      "criteriaVersion": 1,
+      "criteria": [
+        {"id": "api", "label": "API design"},
+        {"id": "database", "label": "Database transactions"},
+        {"id": "concurrency", "label": "Concurrency"}
+      ],
+      "expectedEvidence": ["ada-api", "ada-db"],
+      "demonstratedCriteria": {
+        "api": true,
+        "database": false,
+        "concurrency": false
+      }
+    },
+    {
+      "candidateId": "morgan-lee",
+      "criteriaVersion": 1,
+      "criteria": [
+        {"id": "api", "label": "API design"},
+        {"id": "database", "label": "Database transactions"},
+        {"id": "concurrency", "label": "Concurrency"}
+      ],
+      "expectedEvidence": ["morgan-db", "morgan-worker"],
+      "demonstratedCriteria": {
+        "api": false,
+        "database": true,
+        "concurrency": true
+      }
+    }
+  ]
+}

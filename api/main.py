@@ -11,6 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from api.quality import build_report
+
 
 ROOT = Path(__file__).resolve().parents[1]
 ENGINE = Path(os.environ.get("REPLAY_ENGINE", ROOT / "core" / "build" / "replay"))
@@ -66,6 +68,17 @@ def health():
 @app.get("/jobs/{job_id}/candidates")
 def candidates(job_id: str):
     return engine("candidates", job_id)
+
+
+@app.get("/jobs/{job_id}/quality")
+def quality(job_id: str):
+    benchmark = json.loads((ROOT / "sample" / "benchmark.json").read_text())
+    if benchmark.get("jobId") != job_id:
+        raise HTTPException(status_code=404, detail="No benchmark labels exist for this job")
+    try:
+        return build_report(job_id, benchmark, engine)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
 
 
 @app.get("/jobs/{job_id}/candidates/{candidate_id}/events")
