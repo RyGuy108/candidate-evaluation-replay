@@ -198,6 +198,15 @@ Store::Store(const std::string& path) {
        "BEGIN SELECT RAISE(ABORT, 'events are append-only'); END");
   exec("CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON evaluation_events "
        "BEGIN SELECT RAISE(ABORT, 'events are append-only'); END");
+  exec("CREATE TABLE IF NOT EXISTS evaluation_snapshots ("
+       "job_id TEXT NOT NULL, candidate_id TEXT NOT NULL, sequence INTEGER NOT NULL "
+       "CHECK(sequence > 0), event_id TEXT NOT NULL REFERENCES evaluation_events(event_id),"
+       "state TEXT NOT NULL CHECK(json_valid(state)),"
+       "PRIMARY KEY(job_id, candidate_id, sequence))");
+  exec("CREATE TRIGGER IF NOT EXISTS snapshots_no_update BEFORE UPDATE ON evaluation_snapshots "
+       "BEGIN SELECT RAISE(ABORT, 'snapshots are immutable'); END");
+  exec("CREATE TRIGGER IF NOT EXISTS snapshots_no_delete BEFORE DELETE ON evaluation_snapshots "
+       "BEGIN SELECT RAISE(ABORT, 'snapshots are immutable'); END");
 }
 
 Store::~Store() { if (db_) sqlite3_close(db_); }
@@ -233,10 +242,83 @@ Json Store::state(const std::string& job_id, const std::string& candidate_id,
                   std::optional<std::uint64_t> until) const {
   Json current = nullptr;
   std::uint64_t expected = 1;
-  for (const auto& event : history(job_id, candidate_id)) {
+  auto events = history(job_id, candidate_id);
+  if (until && !events.empty())
+    require(*until <= events.size(), "Replay target is beyond the candidate history");
+  for (const auto& event : events) {
     auto sequence = event.at("sequence").get<std::uint64_t>();
     require(sequence == expected++, "Event sequence has a gap");
     if (until && sequence > *until) break;
+    current = apply_event(std::move(current), event);
+  }
+  return current;
+}
+
+Json Store::create_snapshot(const std::string& job_id, const std::string& candidate_id,
+                            std::uint64_t sequence) {
+  require(sequence > 0, "Snapshot sequence must be positive");
+  exec("BEGIN IMMEDIATE");
+  try {
+    auto events = history(job_id, candidate_id);
+    require(sequence <= events.size(), "Snapshot sequence is beyond the candidate history");
+    auto snapshot_state = state(job_id, candidate_id, sequence);
+    const auto event_id = events.at(sequence - 1).at("eventId").get<std::string>();
+    Statement existing(db_, "SELECT event_id, state FROM evaluation_snapshots "
+                            "WHERE job_id = ? AND candidate_id = ? AND sequence = ?");
+    existing.bind(1, job_id);
+    existing.bind(2, candidate_id);
+    existing.bind(3, static_cast<std::int64_t>(sequence));
+    if (existing.step() == SQLITE_ROW) {
+      require(column(existing.ptr, 0) == event_id &&
+                  Json::parse(column(existing.ptr, 1)) == snapshot_state,
+              "Existing snapshot differs from replayed history");
+    } else {
+      Statement insert(db_, "INSERT INTO evaluation_snapshots "
+                            "(job_id, candidate_id, sequence, event_id, state) "
+                            "VALUES (?, ?, ?, ?, ?)");
+      insert.bind(1, job_id);
+      insert.bind(2, candidate_id);
+      insert.bind(3, static_cast<std::int64_t>(sequence));
+      insert.bind(4, event_id);
+      insert.bind(5, snapshot_state.dump());
+      insert.step();
+    }
+    exec("COMMIT");
+    return {{"jobId", job_id}, {"candidateId", candidate_id},
+            {"sequence", sequence}, {"eventId", event_id}, {"state", snapshot_state}};
+  } catch (...) {
+    try { exec("ROLLBACK"); } catch (...) {}
+    throw;
+  }
+}
+
+Json Store::restore_snapshot(const std::string& job_id, const std::string& candidate_id,
+                             std::uint64_t sequence,
+                             std::optional<std::uint64_t> until) const {
+  require(!until || *until >= sequence, "Replay target precedes snapshot");
+  Statement snapshot(db_, "SELECT event_id, state FROM evaluation_snapshots "
+                          "WHERE job_id = ? AND candidate_id = ? AND sequence = ?");
+  snapshot.bind(1, job_id);
+  snapshot.bind(2, candidate_id);
+  snapshot.bind(3, static_cast<std::int64_t>(sequence));
+  require(snapshot.step() == SQLITE_ROW, "Snapshot not found");
+  const auto event_id = column(snapshot.ptr, 0);
+  Json current = Json::parse(column(snapshot.ptr, 1));
+  require(current.is_object() && current.value("jobId", std::string{}) == job_id &&
+              current.value("candidateId", std::string{}) == candidate_id &&
+              current.value("lastSequence", std::uint64_t{0}) == sequence,
+          "Snapshot state does not match its key");
+  require(current == state(job_id, candidate_id, sequence),
+          "Snapshot state differs from replayed history");
+  auto events = history(job_id, candidate_id);
+  require(sequence <= events.size() && events.at(sequence - 1).at("eventId") == event_id,
+          "Snapshot no longer matches event history");
+  if (until) require(*until <= events.size(), "Replay target is beyond the candidate history");
+  for (std::size_t index = sequence; index < events.size(); ++index) {
+    const auto& event = events.at(index);
+    require(event.at("sequence").get<std::uint64_t>() == index + 1,
+            "Event sequence has a gap");
+    if (until && index + 1 > *until) break;
     current = apply_event(std::move(current), event);
   }
   return current;

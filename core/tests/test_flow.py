@@ -90,6 +90,52 @@ class ReplayFlow(unittest.TestCase):
         self.assertIn("History changed", self.call("append", input=event, ok=False))
         self.assertEqual(len(self.call("history", "backend-engineer", "ada-rivera")), 9)
 
+    def test_snapshot_survives_restart_and_replays_later_events(self):
+        self.call("import", SAMPLE)
+        saved = self.call("snapshot", "backend-engineer", "ada-rivera", 5)
+        self.assertEqual(saved["state"], self.call("state", "backend-engineer", "ada-rivera", 5))
+        self.assertEqual(saved, self.call("snapshot", "backend-engineer", "ada-rivera", 5))
+        self.assertEqual(self.call("restore", "backend-engineer", "ada-rivera", 5, 7),
+                         self.call("state", "backend-engineer", "ada-rivera", 7))
+        self.assertEqual(self.call("restore", "backend-engineer", "ada-rivera", 5),
+                         self.call("state", "backend-engineer", "ada-rivera"))
+        self.assertIn("precedes snapshot", self.call(
+            "restore", "backend-engineer", "ada-rivera", 5, 4, ok=False))
+        self.assertIn("beyond", self.call(
+            "restore", "backend-engineer", "ada-rivera", 5, 999, ok=False))
+        self.assertIn("beyond", self.call(
+            "state", "backend-engineer", "ada-rivera", 999, ok=False))
+        self.assertIn("unsigned integer", self.call(
+            "snapshot", "backend-engineer", "ada-rivera", "5garbage", ok=False))
+        self.assertIn("unsigned integer", self.call(
+            "restore", "backend-engineer", "ada-rivera", "-1", ok=False))
+        self.assertIn("Snapshot not found", self.call(
+            "restore", "backend-engineer", "morgan-lee", 5, ok=False))
+        self.assertIn("beyond", self.call(
+            "snapshot", "backend-engineer", "ada-rivera", 99, ok=False))
+        self.assertEqual(len(self.call("history", "backend-engineer", "ada-rivera")), 8)
+
+    def test_snapshot_rows_are_immutable(self):
+        self.call("import", SAMPLE)
+        self.call("snapshot", "backend-engineer", "ada-rivera", 5)
+        with sqlite3.connect(self.db) as conn:
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("UPDATE evaluation_snapshots SET state='{}'")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                conn.execute("DELETE FROM evaluation_snapshots")
+
+    def test_restore_rejects_snapshot_that_disagrees_with_history(self):
+        self.call("import", SAMPLE)
+        state = self.call("state", "backend-engineer", "ada-rivera", 5)
+        state["completed"] = True
+        with sqlite3.connect(self.db) as conn:
+            conn.execute(
+                "INSERT INTO evaluation_snapshots VALUES (?, ?, ?, ?, ?)",
+                ("backend-engineer", "ada-rivera", 5, "sample-ada-5", json.dumps(state)),
+            )
+        self.assertIn("differs from replayed history", self.call(
+            "restore", "backend-engineer", "ada-rivera", 5, ok=False))
+
     def test_criteria_versions_keep_job_definitions_stable(self):
         self.call("import", SAMPLE)
         event = {

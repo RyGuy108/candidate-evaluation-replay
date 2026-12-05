@@ -35,6 +35,9 @@ Open `http://localhost:3000`. The API accepts local requests only. The sample im
 core/build/replay data/evaluations.sqlite history backend-engineer ada-rivera
 core/build/replay data/evaluations.sqlite state backend-engineer ada-rivera 7
 core/build/replay data/evaluations.sqlite state backend-engineer ada-rivera
+core/build/replay data/evaluations.sqlite snapshot backend-engineer ada-rivera 5
+core/build/replay data/evaluations.sqlite restore backend-engineer ada-rivera 5
+core/build/replay data/evaluations.sqlite restore backend-engineer ada-rivera 5 7
 core/build/replay data/evaluations.sqlite candidates backend-engineer
 curl --fail --silent http://127.0.0.1:8000/jobs/backend-engineer/quality
 ```
@@ -44,6 +47,8 @@ curl --fail --silent http://127.0.0.1:8000/jobs/backend-engineer/quality
 Each submission can include a positive `criteriaVersion` (omitted means version 1 for existing histories). New submissions are rejected if they reuse a job's version with a different ordered criteria definition; a changed definition needs a new version. Replay retains the version attached to that candidate's submission.
 
 Databases created by an earlier candidate-only schema are rejected with an explicit error and left untouched. Keep a backup and import their event history into a fresh database before using job-scoped sequences.
+
+`snapshot` persists the reconstructed state at a recorded sequence. `restore` starts from that snapshot and applies later events, optionally stopping at a target sequence. Targets beyond recorded history are rejected. Snapshot rows are immutable. Restore checks the snapshot against replayed history before using it, so a snapshot is a reproducibility checkpoint, not a shortcut around event validation.
 
 ## Verify
 
